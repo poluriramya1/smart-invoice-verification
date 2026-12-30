@@ -2,26 +2,43 @@
 import os
 import json
 import pymupdf
+import streamlit as st
+
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
-
 from pathlib import Path
 
-load_dotenv(Path(__file__).with_name(".env"), override=True)
+
+# Load local .env file
+load_dotenv(Path(__file__).with_name(".env"), override=False)
+
+
+# Read Gemini API key
 API_KEY = os.getenv("GEMINI_API_KEY")
+
+# Read Streamlit Cloud secrets if environment key is unavailable
+if not API_KEY:
+    try:
+        API_KEY = st.secrets.get("GEMINI_API_KEY")
+    except Exception:
+        API_KEY = None
+
 
 if not API_KEY:
     raise ValueError(
-        "Gemini API key not found. Please check your .env file."
+        "Gemini API key not found. Please configure "
+        "GEMINI_API_KEY in your .env file or Streamlit secrets."
     )
 
-# Initialize Gemini
+
+# Initialize Gemini client
 client = genai.Client(api_key=API_KEY)
 
 MODEL_NAME = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 
-# Define the expected invoice output
+
+# Expected invoice output structure
 INVOICE_SCHEMA = {
     "type": "OBJECT",
     "properties": {
@@ -78,31 +95,34 @@ INVOICE_SCHEMA = {
 
 def extract_invoice(file_bytes, file_name):
     """
-    Extract invoice information from a PDF or image.
-
-    Parameters:
-        file_bytes: Uploaded file content in bytes.
-        file_name: Original uploaded filename.
-
-    Returns:
-        Dictionary containing extracted invoice fields.
+    Extract invoice information from PDF or image files
+    using Gemini AI.
     """
 
     extension = os.path.splitext(file_name)[1].lower()
     image_parts = []
 
-    # Handle PDF files
+    # Process PDF files
     if extension == ".pdf":
         try:
-            pdf_document = pymupdf.open(stream=file_bytes, filetype="pdf")
+            pdf_document = pymupdf.open(
+                stream=file_bytes,
+                filetype="pdf"
+            )
 
             if len(pdf_document) > 8:
+                pdf_document.close()
                 raise ValueError(
                     "Please upload a PDF with no more than 8 pages."
                 )
 
-            for page_number, page in enumerate(pdf_document, start=1):
-                pixmap = page.get_pixmap(matrix=pymupdf.Matrix(2, 2))
+            for page_number, page in enumerate(
+                pdf_document, start=1
+            ):
+                pixmap = page.get_pixmap(
+                    matrix=pymupdf.Matrix(2, 2)
+                )
+
                 image_parts.append(
                     types.Part.from_bytes(
                         data=pixmap.tobytes("png"),
@@ -113,10 +133,13 @@ def extract_invoice(file_bytes, file_name):
             pdf_document.close()
 
         except Exception as error:
-            raise ValueError(f"Could not read the PDF: {error}")
+            raise ValueError(
+                f"Could not read the PDF: {error}"
+            )
 
-    # Handle image files
+    # Process image files
     elif extension in [".png", ".jpg", ".jpeg", ".webp"]:
+
         mime_types = {
             ".png": "image/png",
             ".jpg": "image/jpeg",
@@ -137,7 +160,9 @@ def extract_invoice(file_bytes, file_name):
         )
 
     if not image_parts:
-        raise ValueError("No readable pages found in the uploaded file.")
+        raise ValueError(
+            "No readable pages found in the uploaded file."
+        )
 
     prompt = """
     You are an invoice data extraction assistant.
@@ -158,6 +183,7 @@ def extract_invoice(file_bytes, file_name):
     8. Return only information supported by the document.
     """
 
+    # Send document to Gemini
     response = client.models.generate_content(
         model=MODEL_NAME,
         contents=[prompt] + image_parts,
@@ -168,11 +194,16 @@ def extract_invoice(file_bytes, file_name):
     )
 
     if not response.text:
-        raise ValueError("Gemini returned an empty response.")
+        raise ValueError(
+            "Gemini returned an empty response."
+        )
 
     try:
         extracted_data = json.loads(response.text)
+
     except json.JSONDecodeError:
-        raise ValueError("Gemini returned invalid JSON.")
+        raise ValueError(
+            "Gemini returned invalid JSON."
+        )
 
     return extracted_data
